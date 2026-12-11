@@ -12,7 +12,6 @@
 #include <lauxlib.h>
 #include <lualib.h>
 #include <string.h>
-#include <math.h>
 
 static int convert_string_to_button(const char *str);
 static int convert_string_to_axis(const char *str);
@@ -90,12 +89,36 @@ void lua_generic_call(lua_State *L, const char *func, const char *signature, ...
         luaL_checkstack(L, 1, "Too many arguments");
     } endwhile:
 
-    // Find number of expected results
-    int num_results = (int)strlen(signature);
-    lua_pcall(L, num_args, num_results, 0);
+    const int expected_results = (int)strlen(signature);
+    if (lua_pcall(L, num_args, expected_results, 0) != LUA_OK)
+    {
+        // Remember a few recent errors so we don't flood the log
+        static uint64_t recent_errors[8];
+        static uint32_t recent_error_cursor;
+        const char *msg = lua_tostring(L, -1);
+        if (!msg)
+        {
+            msg = "(error object is not a string)";
+        }
+        const uint64_t error_hash = murmur_hash64a_string(msg) ^ murmur_hash64a_string(func);
+        bool seen = false;
+        for (uint32_t i = 0; i < 8; ++i)
+        {
+            seen |= recent_errors[i] == error_hash;
+        }
+        if (!seen)
+        {
+            log_error("Lua error in '%s': %s", func, msg);
+            recent_errors[recent_error_cursor++ % 8] = error_hash;
+        }
+        // Pop the error object, otherwise the stack grows on every failed call
+        lua_pop(L, 1);
+        va_end(vl);
+        return;
+    }
 
     // Retrieve results
-    num_results = -num_results;
+    int num_results = -expected_results;
     while (*signature)
     {
         switch (*signature++)
@@ -127,38 +150,71 @@ void lua_generic_call(lua_State *L, const char *func, const char *signature, ...
         }
         num_results++;
     }
+
+    lua_pop(L, expected_results);
     va_end(vl);
+}
+
+static inline float opt_float(lua_State *L, int index, float def)
+{
+    int is_number;
+    const lua_Number n = lua_tonumberx(L, index, &is_number);
+    if (is_number)
+    {
+        return (float)n;
+    }
+    if (!lua_isnoneornil(L, index))
+    {
+        luaL_typeerror(L, index, "number");
+    }
+    return def;
+}
+
+static inline lua_Integer opt_integer(lua_State *L, int index, lua_Integer def)
+{
+    int is_integer;
+    const lua_Integer n = lua_tointegerx(L, index, &is_integer);
+    if (is_integer)
+    {
+        return n;
+    }
+    if (!lua_isnoneornil(L, index))
+    {
+        luaL_typeerror(L, index, "integer");
+    }
+    return def;
 }
 
 static Asset_Id get_asset_id(lua_State *L, int index)
 {
-    uint64_t id = luaL_optinteger(L, index, INVALID_ASSET_ID);
+    uint64_t id = (uint64_t)opt_integer(L, index, INVALID_ASSET_ID);
     return (Asset_Id) { .id = id };
 }
 
 static bool get_rect(lua_State *L, int index, Rect *result)
 {
-    if (lua_istable(L, index))
+    if (!lua_istable(L, index))
     {
-        lua_rawgeti(L, index, 1);
-        result->x = (float)luaL_checknumber(L, -1);
-        lua_pop(L, 1);
-
-        lua_rawgeti(L, index, 2);
-        result->y = (float)luaL_checknumber(L, -1);
-        lua_pop(L, 1);
-
-        lua_rawgeti(L, index, 3);
-        result->w = (float)luaL_checknumber(L, -1);
-        lua_pop(L, 1);
-
-        lua_rawgeti(L, index, 4);
-        result->h = (float)luaL_checknumber(L, -1);
-        lua_pop(L, 1);
-
-        return true;
+        return false;
     }
-    return false;
+
+    lua_rawgeti(L, index, 1);
+    lua_rawgeti(L, index, 2);
+    lua_rawgeti(L, index, 3);
+    lua_rawgeti(L, index, 4);
+
+    int ok_x, ok_y, ok_w, ok_h;
+    result->x = (float)lua_tonumberx(L, -4, &ok_x);
+    result->y = (float)lua_tonumberx(L, -3, &ok_y);
+    result->w = (float)lua_tonumberx(L, -2, &ok_w);
+    result->h = (float)lua_tonumberx(L, -1, &ok_h);
+    lua_pop(L, 4);
+
+    if (!(ok_x && ok_y && ok_w && ok_h))
+    {
+        luaL_argerror(L, index, "rect must be a table of 4 numbers {x, y, w, h}");
+    }
+    return true;
 }
 
 // Bindings
@@ -183,24 +239,24 @@ static int l_Print(lua_State *L)
 static int l_SetSpriteColor(lua_State *L)
 {
     Vec4 color;
-    color.x = (float)luaL_optnumber(L, 1, 1.0);
-    color.y = (float)luaL_optnumber(L, 2, 1.0);
-    color.z = (float)luaL_optnumber(L, 3, 1.0);
-    color.w = (float)luaL_optnumber(L, 4, 1.0);
+    color.x = opt_float(L, 1, 1.0f);
+    color.y = opt_float(L, 2, 1.0f);
+    color.z = opt_float(L, 3, 1.0f);
+    color.w = opt_float(L, 4, 1.0f);
     sprite_batch_set_color(color);
     return 0;
 }
 
 static int l_SetSpriteDepth(lua_State *L)
 {
-    float depth = (float)luaL_optnumber(L, 1, 0.0);
+    float depth = opt_float(L, 1, 0.0f);
     sprite_batch_set_depth(depth);
     return 0;
 }
 
 static int l_SetSpriteFlip(lua_State *L)
 {
-    uint8_t flag = (uint8_t)luaL_optnumber(L, 1, 0.0);
+    uint8_t flag = (uint8_t)opt_integer(L, 1, 0);
     sprite_batch_set_flip(flag);
     return 0;
 }
@@ -231,14 +287,14 @@ static int l_DrawSprite(lua_State *L)
     Vec2 origin;
 
     Asset_Id asset_id = get_asset_id(L, 1);
-    Texture *texture = asset_data(textures, asset_id);
 
     Rect source_rect;
     if (!get_rect(L, 2, &source_rect))
     {
+        // No rect provided: use the entire texture (1x1 when untextured)
+        const Texture *texture = asset_data(textures, asset_id);
         if (texture != 0)
         {
-            // No rect provided: use entire texture instead
             source_rect = (Rect) { 0.f, 0.f, (float)texture->width, (float)texture->height };
         }
         else
@@ -247,13 +303,13 @@ static int l_DrawSprite(lua_State *L)
         }
     }
 
-    position.x = (float)luaL_optnumber(L, 3, 0.0);
-    position.y = (float)luaL_optnumber(L, 4, 0.0);
-    rotation   = (float)luaL_optnumber(L, 5, 0.0);
-    scale.x    = (float)luaL_optnumber(L, 6, 1.0);
-    scale.y    = (float)luaL_optnumber(L, 7, 1.0);
-    origin.x   = (float)luaL_optnumber(L, 8, 0.0);
-    origin.y   = (float)luaL_optnumber(L, 9, 0.0);
+    position.x = opt_float(L, 3, 0.0f);
+    position.y = opt_float(L, 4, 0.0f);
+    rotation   = opt_float(L, 5, 0.0f);
+    scale.x    = opt_float(L, 6, 1.0f);
+    scale.y    = opt_float(L, 7, 1.0f);
+    origin.x   = opt_float(L, 8, 0.0f);
+    origin.y   = opt_float(L, 9, 0.0f);
 
     sprite_batch_draw_sprite(asset_id, source_rect, position, rotation, scale, origin);
 
@@ -274,21 +330,21 @@ static int l_DrawSpriteSheet(lua_State *L)
     if (lua_istable(L, 2))
     {
         lua_rawgeti(L, 2, 1);
-        sprite_x = (int)luaL_checkinteger(L, -1);
+        sprite_x = (int)opt_integer(L, -1, 0);
         lua_pop(L, 1);
 
         lua_rawgeti(L, 2, 2);
-        sprite_y = (int)luaL_checkinteger(L, -1);
+        sprite_y = (int)opt_integer(L, -1, 0);
         lua_pop(L, 1);
     }
 
-    position.x = (float)luaL_optnumber(L, 3, 0.0);
-    position.y = (float)luaL_optnumber(L, 4, 0.0);
-    rotation   = (float)luaL_optnumber(L, 5, 0.0);
-    scale.x    = (float)luaL_optnumber(L, 6, 1.0);
-    scale.y    = (float)luaL_optnumber(L, 7, 1.0);
-    origin.x   = (float)luaL_optnumber(L, 8, 0.0);
-    origin.y   = (float)luaL_optnumber(L, 9, 0.0);
+    position.x = opt_float(L, 3, 0.0f);
+    position.y = opt_float(L, 4, 0.0f);
+    rotation   = opt_float(L, 5, 0.0f);
+    scale.x    = opt_float(L, 6, 1.0f);
+    scale.y    = opt_float(L, 7, 1.0f);
+    origin.x   = opt_float(L, 8, 0.0f);
+    origin.y   = opt_float(L, 9, 0.0f);
 
     sprite_batch_draw_sheet(asset_id, sprite_x, sprite_y, position, rotation, scale, origin);
 
@@ -304,9 +360,9 @@ static int l_DrawText(lua_State *L)
 
     const char *text = luaL_checkstring(L, 2);
 
-    position.x = (float)luaL_optnumber(L, 3, 0.0);
-    position.y = (float)luaL_optnumber(L, 4, 0.0);
-    scale = (float)luaL_optnumber(L, 5, 1.0);
+    position.x = opt_float(L, 3, 0.0f);
+    position.y = opt_float(L, 4, 0.0f);
+    scale = opt_float(L, 5, 1.0f);
 
     Rect rect = sprite_batch_draw_text(font_id, text, position, scale);
     lua_pushnumber(L, rect.x);
@@ -319,7 +375,7 @@ static int l_DrawText(lua_State *L)
 static int l_LoadTexture(lua_State *L)
 {
     extern Asset_Catalog *textures;
-    const char *path = lua_tostring(L, 1);
+    const char *path = luaL_checkstring(L, 1);
     Asset_Id asset_id = find_or_load_asset(textures, path, 0, true);
     lua_pushinteger(L, asset_id.id);
     return 1;
@@ -328,7 +384,7 @@ static int l_LoadTexture(lua_State *L)
 static int l_LoadSpriteSheet(lua_State *L)
 {
     extern Asset_Catalog *sprite_sheets;
-    const char *path = lua_tostring(L, 1);
+    const char *path = luaL_checkstring(L, 1);
     Asset_Id asset_id = find_or_load_asset(sprite_sheets, path, 0, true);
     lua_pushinteger(L, asset_id.id);
     return 1;
@@ -352,12 +408,17 @@ static int l_TextureSize(lua_State *L)
     return 2;
 }
 
+static Spatial_Hash *get_hash(lua_State *L, int index)
+{
+    return lua_touserdata(L, index);
+}
+
 static int l_CreateSpatialHash(lua_State *L)
 {
-    int num_buckets = 128;
-    float cell_size = (float)luaL_optnumber(L, 1, 16.0);
-    Spatial_Hash *hash = spatial_hash_create(cell_size, num_buckets, system_allocator);
+    const int initial_cells = 128;
+    const float cell_size = opt_float(L, 1, 16.0f);
 
+    Spatial_Hash *hash = spatial_hash_create(cell_size, initial_cells, system_allocator);
     lua_pushlightuserdata(L, hash);
 
     return 1;
@@ -365,7 +426,7 @@ static int l_CreateSpatialHash(lua_State *L)
 
 static int l_DestroySpatialHash(lua_State *L)
 {
-    Spatial_Hash *hash = lua_touserdata(L, 1);
+    Spatial_Hash *hash = get_hash(L, 1);
     if (hash)
     {
         spatial_hash_destroy(hash);
@@ -375,14 +436,14 @@ static int l_DestroySpatialHash(lua_State *L)
 
 static int l_SpatialHashAdd(lua_State *L)
 {
-    Spatial_Hash *hash = lua_touserdata(L, 1);
+    Spatial_Hash *hash = get_hash(L, 1);
     if (hash)
     {
         Rect r;
         r.x = (float)luaL_checknumber(L, 2);
         r.y = (float)luaL_checknumber(L, 3);
-        r.w = (float)luaL_checknumber(L, 4);
-        r.h = (float)luaL_checknumber(L, 5);
+        r.w = opt_float(L, 4, 0.0f);
+        r.h = opt_float(L, 5, 0.0f);
         EntityId entity_id = spatial_hash_add(hash, r);
         lua_pushinteger(L, entity_id.id);
         lua_pushinteger(L, entity_id.index);
@@ -394,7 +455,7 @@ static int l_SpatialHashAdd(lua_State *L)
 
 static int l_SpatialHashRemove(lua_State *L)
 {
-    Spatial_Hash *hash = lua_touserdata(L, 1);
+    Spatial_Hash *hash = get_hash(L, 1);
     bool success = false;
     if (hash)
     {
@@ -406,32 +467,66 @@ static int l_SpatialHashRemove(lua_State *L)
     return 1;
 }
 
-static void spatial_query_push_table(lua_State *L, Spatial_Hash *hash, Rect r)
+static int l_SpatialHashMove(lua_State *L)
 {
-    Allocator *a = system_allocator;
-    EntityId *result = 0;
-    spatial_hash_query_entities(hash, r, &result, a);
-
-    lua_createtable(L, (int)array_size(result), 0);
-    for (uint64_t i = 0; i < array_size(result); ++i)
+    Spatial_Hash *hash = get_hash(L, 1);
+    bool success = false;
+    if (hash)
     {
-        lua_pushinteger(L, result[i].id);
+        EntityId entity_id;
+        entity_id.id = (uint64_t)luaL_checkinteger(L, 2);
+        Rect r;
+        r.x = (float)luaL_checknumber(L, 3);
+        r.y = (float)luaL_checknumber(L, 4);
+        r.w = opt_float(L, 5, 0.0f);
+        r.h = opt_float(L, 6, 0.0f);
+        success = spatial_hash_move(hash, entity_id, r);
+    }
+    lua_pushboolean(L, success);
+    return 1;
+}
+
+static EntityId *query_scratch_buffer;
+
+static void spatial_query_push_table(lua_State *L, Spatial_Hash *hash, Rect r, int out_index)
+{
+    spatial_hash_query_entities(hash, r, &query_scratch_buffer, system_allocator);
+    const uint64_t count = array_size(query_scratch_buffer);
+
+    uint64_t old_len = 0;
+    if (lua_istable(L, out_index))
+    {
+        lua_pushvalue(L, out_index);
+        old_len = (uint64_t)lua_rawlen(L, -1);
+    }
+    else
+    {
+        lua_createtable(L, (int)count, 0);
+    }
+
+    for (uint64_t i = 0; i < count; ++i)
+    {
+        lua_pushinteger(L, query_scratch_buffer[i].id);
         lua_rawseti(L, -2, i + 1);
     }
-    array_free(result, a);
+    for (uint64_t i = count + 1; i <= old_len; ++i)
+    {
+        lua_pushnil(L);
+        lua_rawseti(L, -2, i);
+    }
 }
 
 static int l_SpatialHashQuery(lua_State *L)
 {
-    Spatial_Hash *hash = lua_touserdata(L, 1);
+    Spatial_Hash *hash = get_hash(L, 1);
     if (hash)
     {
         Rect r;
         r.x = (float)luaL_checknumber(L, 2);
         r.y = (float)luaL_checknumber(L, 3);
-        r.w = (float)luaL_checknumber(L, 4);
-        r.h = (float)luaL_checknumber(L, 5);
-        spatial_query_push_table(L, hash, r);
+        r.w = opt_float(L, 4, 0.0f);
+        r.h = opt_float(L, 5, 0.0f);
+        spatial_query_push_table(L, hash, r, 6);
         return 1;
     }
     return 0;
@@ -439,7 +534,7 @@ static int l_SpatialHashQuery(lua_State *L)
 
 static int l_SpatialHashQueryRadius(lua_State *L)
 {
-    Spatial_Hash *hash = lua_touserdata(L, 1);
+    Spatial_Hash *hash = get_hash(L, 1);
     if (hash)
     {
         float x = (float)luaL_checknumber(L, 2);
@@ -451,7 +546,7 @@ static int l_SpatialHashQueryRadius(lua_State *L)
             .w = r * 2.f,
             .h = r * 2.f
         };
-        spatial_query_push_table(L, hash, rect);
+        spatial_query_push_table(L, hash, rect, 5);
         return 1;
     }
     return 0;
@@ -459,7 +554,7 @@ static int l_SpatialHashQueryRadius(lua_State *L)
 
 static int l_SpatialEntityAlive(lua_State *L)
 {
-    Spatial_Hash *hash = lua_touserdata(L, 1);
+    Spatial_Hash *hash = get_hash(L, 1);
     bool alive = false;
     if (hash)
     {
@@ -500,8 +595,8 @@ int l_AddAxisInputMapping(lua_State *L)
 {
     int id = (int)luaL_checkinteger(L, 1);
     const char *str = luaL_checkstring(L, 2);
-    float scale = (float)luaL_checknumber(L, 3);
-    float bias = (float)luaL_checknumber(L, 4);
+    float scale = opt_float(L, 3, 1.0f);
+    float bias = opt_float(L, 4, 0.0f);
     int axis = convert_string_to_axis(str);
     if (axis != -1)
     {
@@ -579,8 +674,6 @@ static int l_IsUsingGamepad(lua_State *L)
 
 void register_lua_bindings(lua_State *L)
 {
-    lua_newtable(L);
-    
     BIND_C_FUNCTION_GLOBAL(L, "print", l_Print);
 
     lua_newtable(L);
@@ -620,6 +713,7 @@ void register_lua_bindings(lua_State *L)
         BIND_C_FUNCTION(L, "destroy_spatial_hash", l_DestroySpatialHash);
         BIND_C_FUNCTION(L, "add_entity", l_SpatialHashAdd);
         BIND_C_FUNCTION(L, "remove_entity", l_SpatialHashRemove);
+        BIND_C_FUNCTION(L, "move_entity", l_SpatialHashMove);
         BIND_C_FUNCTION(L, "spatial_query", l_SpatialHashQuery);
         BIND_C_FUNCTION(L, "spatial_query_radius", l_SpatialHashQueryRadius);
         BIND_C_FUNCTION(L, "is_entity_alive", l_SpatialEntityAlive);
