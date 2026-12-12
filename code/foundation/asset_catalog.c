@@ -66,7 +66,15 @@ static void asset_loader_thread_entry_point(struct Asset_Loader *ctx)
 
         os_enter_critical_section(&ctx->pending_assets_cs);
         {
-            asset_index = array_size(ctx->pending_assets) - 1;
+            // Take the oldest asset still waiting. There is a single loader thread, so the
+            // asset it took last already has its result, and the semaphore guarantees one is waiting.
+            const uint64_t num_assets = array_size(ctx->pending_assets);
+            asset_index = 0;
+            while (asset_index < num_assets && ctx->pending_assets[asset_index].asset_state != ASSET_STATE_PENDING)
+            {
+                ++asset_index;
+            }
+            fatal_check(asset_index < num_assets);
             asset = ctx->pending_assets[asset_index];
         }
         os_leave_critical_section(&ctx->pending_assets_cs);
