@@ -109,6 +109,7 @@ project "lua"
 project "foundation"
     kind "StaticLib"
     targetname "foundation"
+    targetdir "bin/%{cfg.buildcfg}"
     files { "code/foundation/**.h", "code/foundation/**.c" }
 
 project "engine"
