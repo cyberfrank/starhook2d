@@ -301,7 +301,7 @@ typedef struct Wav_Header {
     uint32_t data_size;
 } Wav_Header;
 
-Asset_Id audio_make_tone(Waveform waveform, float frequency, float end_frequency, float duration)
+Asset_Id audio_make_tone(Waveform_Type waveform, float frequency, float end_frequency, float duration)
 {
     extern Asset_Catalog *sounds;
 

@@ -10,13 +10,13 @@ typedef union Voice_Id {
     uint64_t id;
 } Voice_Id;
 
-typedef enum Waveform {
+typedef enum Waveform_Type {
     WAVEFORM_SINE,
     WAVEFORM_SQUARE,
     WAVEFORM_TRIANGLE,
     WAVEFORM_SAWTOOTH,
     WAVEFORM_COUNT,
-} Waveform;
+} Waveform_Type;
 
 // A sound keeps its encoded file contents (wav, mp3 or flac) in memory. Each voice decodes them on
 // the fly, which keeps long music tracks small.
@@ -61,4 +61,4 @@ void audio_set_master_volume(float volume);
 
 // Generates a tone that sweeps from `frequency` to `end_frequency` (Hz) over `duration` seconds.
 // Tones with identical parameters share one asset.
-Asset_Id audio_make_tone(Waveform waveform, float frequency, float end_frequency, float duration);
+Asset_Id audio_make_tone(Waveform_Type waveform, float frequency, float end_frequency, float duration);
