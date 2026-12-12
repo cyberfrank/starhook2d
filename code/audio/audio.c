@@ -6,6 +6,58 @@
 #include <math.h>
 #include <string.h>
 
+// miniaudio allocates through `system_allocator`. Its free doesn't pass a size, so each block starts
+// with a header that stores it. The header is 16 bytes to keep the 16-byte alignment malloc gives.
+enum {
+    AUDIO_ALLOCATION_HEADER_SIZE = 16,
+};
+
+static void *audio_malloc(size_t size)
+{
+    uint8_t *block = c_alloc(system_allocator, size + AUDIO_ALLOCATION_HEADER_SIZE);
+    if (block == 0)
+    {
+        return 0;
+    }
+    *(uint64_t *)block = size;
+    return block + AUDIO_ALLOCATION_HEADER_SIZE;
+}
+
+static void audio_free(void *p)
+{
+    if (p != 0)
+    {
+        uint8_t *block = (uint8_t *)p - AUDIO_ALLOCATION_HEADER_SIZE;
+        c_free(system_allocator, block, *(uint64_t *)block + AUDIO_ALLOCATION_HEADER_SIZE);
+    }
+}
+
+static void *audio_realloc(void *p, size_t size)
+{
+    if (p == 0)
+    {
+        return audio_malloc(size);
+    }
+    if (size == 0)
+    {
+        audio_free(p);
+        return 0;
+    }
+    uint8_t *block = (uint8_t *)p - AUDIO_ALLOCATION_HEADER_SIZE;
+    const uint64_t old_size = *(uint64_t *)block;
+    block = c_realloc(system_allocator, block, old_size + AUDIO_ALLOCATION_HEADER_SIZE, size + AUDIO_ALLOCATION_HEADER_SIZE);
+    if (block == 0)
+    {
+        return 0; // Like realloc(), the original block stays valid
+    }
+    *(uint64_t *)block = size;
+    return block + AUDIO_ALLOCATION_HEADER_SIZE;
+}
+
+#define MA_MALLOC(size) audio_malloc(size)
+#define MA_REALLOC(p, size) audio_realloc(p, size)
+#define MA_FREE(p) audio_free(p)
+
 // Sounds are loaded through the engine's asset catalog, so miniaudio's resource manager (and its
 // job thread) is not needed.
 #define MA_NO_RESOURCE_MANAGER
@@ -93,7 +145,7 @@ static bool start_voice(Voice *voice, const Sound *sound)
     return true;
 }
 
-bool load_sound_asset(const void *data, uint64_t size, Sound_Asset_Descriptor *desc)
+bool load_sound_asset(const void *data, uint64_t size, Sound *sound)
 {
     // Runs on the asset loader thread. Reject files that can't be decoded.
     ma_decoder decoder;
@@ -104,20 +156,14 @@ bool load_sound_asset(const void *data, uint64_t size, Sound_Asset_Descriptor *d
     }
     ma_decoder_uninit(&decoder);
 
-    desc->data = data;
-    desc->size = size;
-    return true;
-}
-
-void load_sound_asset_complete(const Sound_Asset_Descriptor *desc, Sound *sound)
-{
-    // The catalog frees the file contents after this call, so keep a copy for voices to decode from
-    uint8_t *data = c_alloc(system_allocator, desc->size);
-    memcpy(data, desc->data, desc->size);
+    // The catalog frees the file contents after loading, so keep a copy for voices to decode from
+    uint8_t *copy = c_alloc(system_allocator, size);
+    memcpy(copy, data, size);
     *sound = (Sound) {
-        .data = data,
-        .size = desc->size,
+        .data = copy,
+        .size = size,
     };
+    return true;
 }
 
 void free_sound_asset(Sound *sound)

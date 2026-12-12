@@ -26,14 +26,8 @@ typedef struct Sound {
     bool failed;
 } Sound;
 
-typedef struct Sound_Asset_Descriptor {
-    const void *data; // File contents owned by the asset catalog
-    uint64_t size;
-} Sound_Asset_Descriptor;
-
-// Asset catalog callbacks for the `sounds` catalog
-bool load_sound_asset(const void *data, uint64_t size, Sound_Asset_Descriptor *desc);
-void load_sound_asset_complete(const Sound_Asset_Descriptor *desc, Sound *sound);
+// Asset catalog callbacks for the `sounds` catalog, which uses `no_descriptor`
+bool load_sound_asset(const void *data, uint64_t size, Sound *sound);
 void free_sound_asset(Sound *sound);
 
 // Opens the default playback device.

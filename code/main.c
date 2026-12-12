@@ -150,10 +150,9 @@ int main(int argc, char **argv)
 
     sounds = make_asset_catalog(1024, &(Asset_Catalog_Interface) {
         .asset_size = sizeof(Sound),
-        .descriptor_size = sizeof(Sound_Asset_Descriptor),
+        .no_descriptor = true,
         .callbacks = {
             .asset_load = load_sound_asset,
-            .asset_load_complete = load_sound_asset_complete,
             .asset_free = free_sound_asset,
         },
     });
