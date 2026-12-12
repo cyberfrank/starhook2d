@@ -98,6 +98,8 @@ bool load_texture_asset(const void *data, uint64_t size, Texture_Asset_Descripto
 void load_texture_asset_complete(const Texture_Asset_Descriptor *desc, Texture *texture)
 {
     gfx_id id = create_texture_2d(desc->width, desc->height, desc->pixels);
+    // OpenGL keeps its own copy of the pixels
+    stbi_image_free(desc->pixels);
     *texture = (Texture) {
         .width = desc->width,
         .height = desc->height,
