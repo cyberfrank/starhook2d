@@ -8,6 +8,7 @@
 #include "render/texture.h"
 #include "input_system.h"
 #include "spatial_hash.h"
+#include "audio/audio.h"
 #include <lua.h>
 #include <lauxlib.h>
 #include <lualib.h>
@@ -15,6 +16,7 @@
 
 static int convert_string_to_button(const char *str);
 static int convert_string_to_axis(const char *str);
+static int convert_string_to_waveform(const char *str);
 
 void lua_get_int(lua_State *L, const char *name, int *result) 
 {
@@ -669,6 +671,63 @@ static int l_IsUsingGamepad(lua_State *L)
     return 1;
 }
 
+static int l_LoadSound(lua_State *L)
+{
+    extern Asset_Catalog *sounds;
+    const char *path = luaL_checkstring(L, 1);
+    Asset_Id asset_id = find_or_load_asset(sounds, path, 0, true);
+    lua_pushinteger(L, asset_id.id);
+    return 1;
+}
+
+static int l_MakeTone(lua_State *L)
+{
+    const float frequency = (float)luaL_checknumber(L, 1);
+    const float duration = (float)luaL_checknumber(L, 2);
+    const int waveform = convert_string_to_waveform(luaL_optstring(L, 3, "sine"));
+    const float end_frequency = opt_float(L, 4, frequency);
+    if (waveform != -1)
+    {
+        Asset_Id asset_id = audio_make_tone(waveform, frequency, end_frequency, duration);
+        lua_pushinteger(L, asset_id.id);
+        return 1;
+    }
+    return 0;
+}
+
+static int l_PlaySound(lua_State *L)
+{
+    const Asset_Id sound = get_asset_id(L, 1);
+    const float volume = opt_float(L, 2, 1.0f);
+    const float pitch = opt_float(L, 3, 1.0f);
+    const bool loop = lua_toboolean(L, 4);
+    const Voice_Id voice = audio_play(sound, volume, pitch, loop);
+    if (voice.id != 0)
+    {
+        lua_pushinteger(L, voice.id);
+        return 1;
+    }
+    return 0;
+}
+
+static int l_StopSound(lua_State *L)
+{
+    if (lua_isnone(L, 1))
+    {
+        audio_stop_all();
+        return 0;
+    }
+    const Voice_Id voice = { .id = (uint64_t)opt_integer(L, 1, 0) };
+    audio_stop(voice, opt_float(L, 2, 0.0f));
+    return 0;
+}
+
+static int l_SetMasterVolume(lua_State *L)
+{
+    audio_set_master_volume((float)luaL_checknumber(L, 1));
+    return 0;
+}
+
 #define BIND_C_FUNCTION(L, Name, Func) { lua_pushcfunction(L, Func); lua_setfield(L, -2, Name); }
 #define BIND_C_FUNCTION_GLOBAL(L, Name, Func) { lua_pushcfunction(L, Func); lua_setglobal(L, Name); }
 
@@ -719,6 +778,16 @@ void register_lua_bindings(lua_State *L)
         BIND_C_FUNCTION(L, "is_entity_alive", l_SpatialEntityAlive);
     }
     lua_setglobal(L, "entity");
+
+    lua_newtable(L);
+    {
+        BIND_C_FUNCTION(L, "load_sound", l_LoadSound);
+        BIND_C_FUNCTION(L, "make_tone", l_MakeTone);
+        BIND_C_FUNCTION(L, "play", l_PlaySound);
+        BIND_C_FUNCTION(L, "stop", l_StopSound);
+        BIND_C_FUNCTION(L, "master_volume", l_SetMasterVolume);
+    }
+    lua_setglobal(L, "audio");
 }
 
 static int convert_string_to_button(const char *str)
@@ -862,5 +931,19 @@ static int convert_string_to_axis(const char *str)
         case STATIC_HASH("gamepad_rtrigger", 0xc04baa0a1ef4dbc4ULL): return GAMEPAD_RIGHT_TRIGGER;
     }
     log_error("Invalid axis name '%s'", str);
+    return -1;
+}
+
+static int convert_string_to_waveform(const char *str)
+{
+    uint64_t hash = murmur_hash64a_string(str);
+    switch (hash)
+    {
+        case STATIC_HASH("sine", 0x164ebab2639163bULL): return WAVEFORM_SINE;
+        case STATIC_HASH("square", 0xb4f5bc68f1917f63ULL): return WAVEFORM_SQUARE;
+        case STATIC_HASH("triangle", 0xe12a34da8850a0ebULL): return WAVEFORM_TRIANGLE;
+        case STATIC_HASH("sawtooth", 0x976a235eb549db1aULL): return WAVEFORM_SAWTOOTH;
+    }
+    log_error("Invalid waveform '%s': expected 'sine', 'square', 'triangle' or 'sawtooth'", str);
     return -1;
 }

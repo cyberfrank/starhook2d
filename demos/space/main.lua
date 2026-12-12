@@ -10,6 +10,10 @@ local player = {
     time_since_last_fire = 0
 }
 
+local sounds = {}
+local thrust_voice = nil
+local turn_voice = nil
+
 time = 0
 
 function init()
@@ -18,6 +22,10 @@ function init()
     player.x = screen_width / 2
     player.y = screen_height / 2
     player.spritesheet = gfx.load_sprite_sheet('data/assets/player_ship.spritesheet')
+
+    sounds.fire = audio.make_tone(880, 0.15, 'square', 110)
+    sounds.thrust = audio.make_tone(55, 0.25, 'sawtooth')
+    sounds.turn = audio.make_tone(200, 0.1, 'triangle', 240)
 
     -- Define input bindings
     left_button = input.add_input_binding('action')
@@ -54,6 +62,16 @@ function apply_deadzone(value)
     return value
 end
 
+function start_or_stop_sound(active, voice, sound, volume)
+    if active and not voice then
+        return audio.play(sound, volume, 1, true)
+    elseif not active and voice then
+        audio.stop(voice, 0.1)
+        return nil
+    end
+    return voice
+end
+
 function update(dt)
     time = time + dt
 
@@ -80,10 +98,15 @@ function update(dt)
     if thrust < -0.5 then thrust = -0.5 end
     player.thrust = thrust
 
+    -- Holding both turn buttons cancels out, so only a single one counts as turning
+    local turning = input.button(left_button) ~= input.button(right_button) or gamepad_rotate ~= 0
+    thrust_voice = start_or_stop_sound(thrust ~= 0, thrust_voice, sounds.thrust, 0.2)
+    turn_voice = start_or_stop_sound(turning, turn_voice, sounds.turn, 0.3)
+
     if input.button(fire_button) or input.axis(fire_trigger) > 0.5 then
         -- TODO: implement:)
         if player.time_since_last_fire > 0.2 then
-            print('Fire!')
+            audio.play(sounds.fire, 0.2, 0.8 + math.random() * 0.2)
             player.time_since_last_fire = 0
         end
     end

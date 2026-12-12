@@ -11,6 +11,7 @@
 #include "render/sprite_batch.h"
 #include "render/texture.h"
 #include "render/gl/gl_util.h"
+#include "audio/audio.h"
 #include "input_system.h"
 #include "lua_bindings.h"
 
@@ -48,6 +49,7 @@ Window_Settings *window_settings = &(Window_Settings) {
 };
 Asset_Catalog *textures;
 Asset_Catalog *sprite_sheets;
+Asset_Catalog *sounds;
 
 void log_screen(int level, const char *msg, uint32_t len)
 {
@@ -146,6 +148,24 @@ int main(int argc, char **argv)
         }
     });
 
+    sounds = make_asset_catalog(1024, &(Asset_Catalog_Interface) {
+        .asset_size = sizeof(Sound),
+        .descriptor_size = sizeof(Sound_Asset_Descriptor),
+        .callbacks = {
+            .asset_load = load_sound_asset,
+            .asset_load_complete = load_sound_asset_complete,
+            .asset_free = free_sound_asset,
+        },
+    });
+
+    // Sounds that fail to load get a copy of this asset, which tells voices waiting on them to give up
+    const Asset_Id failed_sound_id = find_or_make_asset(sounds, "<failed sound>", 0);
+    Sound *failed_sound = asset_data(sounds, failed_sound_id);
+    failed_sound->failed = true;
+    set_fallback_asset(sounds, failed_sound_id);
+
+    audio_create();
+
     // Load default font
     Asset_Id default_font_id = find_or_load_asset(sprite_sheets, "data/default_font.spritesheet", 0, true);
 
@@ -189,6 +209,7 @@ int main(int argc, char **argv)
         time_since_last_frame = time_now;
 
         poll_async_assets();
+        audio_update();
         poll_events();
         
         sprite_batch_begin_frame(window_rect);
@@ -263,9 +284,12 @@ int main(int argc, char **argv)
     lua_close(L);
 
     sprite_batch_destroy();
+    audio_destroy();
+    window_destroy(window);
+
     free_asset_catalog(textures);
     free_asset_catalog(sprite_sheets);
-    window_destroy(window);
+    free_asset_catalog(sounds);
 
     log_info("Closing...");
 
